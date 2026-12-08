@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hassan Landmarks | Karnataka</title>
+  <link rel="stylesheet" href="https://js.arcgis.com/4.27/esri/themes/light/main.css">
+  <script src="https://js.arcgis.com/4.27/" defer></script>
+  <style>
+    body { margin: 0; height: 100vh; display: flex; flex-direction: column; font-family: system-ui, sans-serif; }
+    header { padding: .75rem 1rem; background: #f2f5f3; }
+    h1 { font-size: 1.15rem; margin: 0; }
+    #categories { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .65rem; }
+    #categories button { padding: .4rem .7rem; border: 1px solid #667871; border-radius: .35rem;
+      background: white; color: #20302a; font: inherit; cursor: pointer; }
+    #categories button[aria-pressed="true"] { background: #153f35; color: white; }
+    #map-status { margin: 0; padding: .5rem 1rem; }
+    main { flex: 1; display: grid; grid-template-rows: minmax(16rem, 3fr) minmax(12rem, 2fr); }
+    #viewDiv, #tableDiv { min-width: 0; }
+    #tableDiv > div { height: 100%; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Landmarks in Hassan, Karnataka</h1>
+    <div id="categories" role="group" aria-label="Landmark category"></div>
+  </header>
+  <p id="map-status" role="status">Loading the Hassan map and table…</p>
+  <main>
+    <div id="viewDiv"></div>
+    <div id="tableDiv"></div>
+  </main>
+
+  <script>
+    const mapStatus = document.getElementById("map-status");
+
+    function reportError(error) {
+      if (error.name === "AbortError") return;
+      console.error(error);
+      mapStatus.textContent = "Could not load the map or the selected feature. " + (error.message || "");
+      mapStatus.hidden = false;
+    }
+
+    window.addEventListener("DOMContentLoaded", () => {
+      if (typeof require !== "function") {
+        reportError(new Error("ArcGIS Maps SDK could not load."));
+        return;
+      }
+
+      require.on("error", reportError);
+      require([
+        "esri/Map",
+        "esri/views/MapView",
+        "esri/layers/FeatureLayer",
+        "esri/widgets/FeatureTable"
+      ], function (Map, MapView, FeatureLayer, FeatureTable) {
+        // These sublayers from the Karnataka service share the same name and ID fields.
+        const serviceUrl = "https://services.arcgis.com/LG9Yn2oFqZi5PnO5/ArcGIS/rest/services/Karnataka/FeatureServer";
+        const categories = [
+          { id: 71, title: "Civic amenities", color: "#196c56" },
+          { id: 80, title: "Parks & recreation", color: "#116894" },
+          { id: 84, title: "Religious sites", color: "#8b3d80" },
+          { id: 85, title: "Roads & streets", color: "#ac521d" }
+        ];
+        const fields = [
+          { fieldName: "TEXTSTRING", label: "Name" },
+          { fieldName: "LAYER", label: "Source layer" },
+          { fieldName: "OBJECTID", label: "Feature ID", format: { digitSeparator: false } }
+        ];
+
+        const layers = categories.map(({ id, title, color }) => new FeatureLayer({
+          url: serviceUrl + "/" + id,
+          title,
+          outFields: fields.map(field => field.fieldName),
+          renderer: {
+            type: "simple",
+            symbol: { type: "simple-marker", color, size: 9, outline: { color: "white", width: 1 } }
+          },
+          popupTemplate: {
+            title: "{TEXTSTRING}",
+            content: [{ type: "fields", fieldInfos: fields }]
+          }
+        }));
+
+        // The AMD loader needs a regular callback. Await inside this function.
+        async function initializeMap() {
+          const initialLayer = layers[0];
+          await initialLayer.load();
+          const map = new Map({ basemap: "streets-vector", layers: [initialLayer] });
+          const view = new MapView({
+            container: "viewDiv",
+            map,
+            extent: initialLayer.fullExtent.clone().expand(1.25),
+            constraints: { snapToZoom: false },
+            popupEnabled: false
+          });
+          await view.when();
+
+          const categoryControls = document.getElementById("categories");
+          const tableHost = document.getElementById("tableDiv");
+          let activeLayer = initialLayer;
+          let featureTable;
+          let mapSelectionId;
+          let latestSelection = 0;
+          let latestCategory = 0;
+
+          function zoomToPoint(point) {
+            return view.goTo({ target: point, zoom: Math.max(view.zoom, 18) });
+          }
+
+          function showTable(layer) {
+            if (featureTable) featureTable.destroy();
+
+            const container = document.createElement("div");
+            tableHost.replaceChildren(container);
+            const table = new FeatureTable({
+              view,
+              layer,
+              container,
+              editingEnabled: false,
+              visibleElements: { selectionColumn: true, columnMenus: true },
+              tableTemplate: {
+                columnTemplates: fields.map(({ fieldName, label }) => ({ type: "field", fieldName, label }))
+              }
+            });
+            featureTable = table;
+
+            const selectedIds = table.highlightIds;
+            selectedIds.on("change", async ({ added }) => {
+              if (table !== featureTable) return;
+              if (!added.length) {
+                if (!selectedIds.length) {
+                  mapSelectionId = undefined;
+                  latestSelection++;
+                  view.closePopup();
+                }
+                return;
+              }
+              const objectId = added[added.length - 1];
+              if (!selectedIds.includes(objectId)) return;
+              if (objectId === mapSelectionId && selectedIds.length === 1) return;
+              mapSelectionId = undefined;
+              const selection = ++latestSelection;
+              selectedIds.removeMany(selectedIds.toArray().filter(id => id !== objectId));
+              view.closePopup();
+              try {
+                const result = await layer.queryFeatures({
+                  objectIds: [objectId],
+                  returnGeometry: true,
+                  outSpatialReference: view.spatialReference
+                });
+                const feature = result.features[0];
+                if (feature && selection === latestSelection && selectedIds.includes(objectId)) {
+                  await zoomToPoint(feature.geometry);
+                }
+              } catch (error) {
+                if (selection === latestSelection) reportError(error);
+              }
+            });
+          }
+
+          const buttons = layers.map(layer => {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.textContent = layer.title;
+            button.setAttribute("aria-pressed", String(layer === activeLayer));
+            button.addEventListener("click", () => switchCategory(layer));
+            categoryControls.append(button);
+            return button;
+          });
+
+          async function switchCategory(layer) {
+            const request = ++latestCategory;
+            if (layer === activeLayer) {
+              mapStatus.hidden = true;
+              return;
+            }
+
+            mapStatus.textContent = "Loading " + layer.title + "…";
+            mapStatus.hidden = false;
+
+            try {
+              await layer.load();
+              if (request !== latestCategory) return;
+
+              latestSelection++;
+              mapSelectionId = undefined;
+              view.closePopup();
+              map.remove(activeLayer);
+              activeLayer = layer;
+              map.add(layer);
+              showTable(layer);
+              buttons.forEach((button, index) => button.setAttribute("aria-pressed", String(layers[index] === layer)));
+              mapStatus.hidden = true;
+              await view.goTo(layer.fullExtent.clone().expand(1.25), { animate: false });
+            } catch (error) {
+              if (request === latestCategory) reportError(error);
+            }
+          }
+
+          showTable(activeLayer);
+          mapStatus.hidden = true;
+
+          view.on("click", async event => {
+            const layer = activeLayer;
+            const selectedIds = featureTable.highlightIds;
+            const selection = ++latestSelection;
+            try {
+              const hit = await view.hitTest(event, { include: layer });
+              const feature = hit.results.find(result => result.type === "graphic")?.graphic;
+              if (!feature || selection !== latestSelection) return;
+
+              // Replace the previous row highlight with the clicked feature.
+              mapSelectionId = feature.attributes[layer.objectIdField];
+              if (selectedIds.length !== 1 || !selectedIds.includes(mapSelectionId)) {
+                selectedIds.removeAll();
+                selectedIds.add(mapSelectionId);
+              }
+
+              await Promise.all([
+                view.openPopup({ features: [feature], location: feature.geometry }),
+                zoomToPoint(feature.geometry)
+              ]);
+            } catch (error) {
+              if (selection === latestSelection) reportError(error);
+            }
+          });
+        }
+
+        initializeMap().catch(reportError);
+      });
+    });
+  </script>
+</body>
+</html>
