@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hassan Civic Amenities | Karnataka</title>
+  <link rel="stylesheet" href="https://js.arcgis.com/4.27/esri/themes/light/main.css">
+  <script src="https://js.arcgis.com/4.27/"></script>
+
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+    }
+    #viewDiv {
+      height: 60%;
+    }
+    #tableDiv {
+      height: 40%;
+    }
+    #status {
+      position: fixed;
+      top: 0;
+      left: 3rem;
+      z-index: 1;
+      padding: .5rem;
+      background: white;
+    }
+  </style>
+</head>
+<body>
+  <div id="viewDiv"></div>
+  <div id="tableDiv"></div>
+  <p id="status" role="status">Loading the Hassan map and table…</p>
+
+  <script>
+    const statusMessage = document.getElementById("status");
+
+    function showError(error) {
+      if (error.name === "AbortError") return;
+      console.error(error);
+      statusMessage.textContent =
+        "Could not load the map or the selected feature. " + (error.message || "");
+      statusMessage.hidden = false;
+    }
+
+    if (typeof require !== "function") {
+      showError(new Error("ArcGIS Maps SDK could not load."));
+    } else {
+      require.on("error", showError);
+      require([
+        "esri/Map",
+        "esri/views/MapView",
+        "esri/layers/FeatureLayer",
+        "esri/widgets/FeatureTable"
+      ], function (Map, MapView, FeatureLayer, FeatureTable) {
+        const amenitiesLayer = new FeatureLayer({
+          url: "https://services.arcgis.com/LG9Yn2oFqZi5PnO5/ArcGIS/rest/services/Karnataka/FeatureServer/71",
+          title: "Civic amenities",
+          outFields: ["TEXTSTRING", "LAYER", "OBJECTID"],
+          renderer: {
+            type: "simple",
+            symbol: {
+              type: "simple-marker",
+              color: "#196c56",
+              size: 9,
+              outline: { color: "white", width: 1 }
+            }
+          }
+        });
+
+        async function initializeMap() {
+          await amenitiesLayer.load();
+
+          const map = new Map({
+            basemap: "streets-vector",
+            layers: [amenitiesLayer]
+          });
+
+          const view = new MapView({
+            container: "viewDiv",
+            map,
+            extent: amenitiesLayer.fullExtent.clone().expand(1.25)
+          });
+          await view.when();
+
+          const featureTable = new FeatureTable({
+            view,
+            layer: amenitiesLayer,
+            container: "tableDiv",
+            visibleElements: { selectionColumn: true, columnMenus: true },
+            tableTemplate: {
+              columnTemplates: [
+                { type: "field", fieldName: "TEXTSTRING", label: "Name" },
+                { type: "field", fieldName: "LAYER", label: "Source layer" },
+                { type: "field", fieldName: "OBJECTID", label: "Feature ID" }
+              ]
+            }
+          });
+
+          statusMessage.hidden = true;
+
+          const selectedIds = featureTable.highlightIds;
+          let latestSelection = 0;
+
+          selectedIds.on("change", async ({ added }) => {
+            if (!added.length) return;
+
+            const objectId = added[added.length - 1];
+            const selection = ++latestSelection;
+
+            // Keep only the newly checked landmark selected.
+            for (const id of selectedIds.toArray()) {
+              if (id !== objectId) {
+                selectedIds.remove(id);
+              }
+            }
+
+            statusMessage.hidden = true;
+
+            try {
+              const result = await amenitiesLayer.queryFeatures({
+                objectIds: [objectId],
+                returnGeometry: true,
+                outSpatialReference: view.spatialReference
+              });
+
+              // A newer selection may have been made while the query ran.
+              if (selection !== latestSelection || !selectedIds.includes(objectId)) return;
+
+              const feature = result.features[0];
+              if (feature?.geometry) {
+                await view.goTo({
+                  target: feature.geometry,
+                  zoom: Math.max(view.zoom, 18)
+                });
+              }
+            } catch (error) {
+              if (selection === latestSelection && selectedIds.includes(objectId)) {
+                showError(error);
+              }
+            }
+          });
+        }
+
+        initializeMap().catch(showError);
+      });
+    }
+  </script>
+</body>
+</html>
